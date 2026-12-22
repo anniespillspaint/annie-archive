@@ -1,0 +1,138 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex"><title>The Annie Archive</title>
+<style>
+body{font:16px system-ui;margin:0 auto;max-width:760px;padding:16px;background:#fffaf0;color:#2b2430}
+h1{font-family:Georgia,serif}button,input,select,textarea{font:inherit;padding:8px;border:1px solid #b9aec0;border-radius:6px;background:#fff;color:inherit}
+button{cursor:pointer}button.on{background:#f7dd72}label{display:block;font-size:13px;margin:6px 0}label>*{display:block;width:100%;box-sizing:border-box;font-size:16px}
+.card{border:1px solid #e3d9c8;border-radius:10px;padding:12px;margin:10px 0;background:#fff}summary{cursor:pointer}nav{display:flex;gap:6px;flex-wrap:wrap}#msg{color:#8a1f4b}
+</style></head><body><h1>The Annie Archive</h1><p id="msg" role="status"></p><main id="app"></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const app=document.getElementById('app'), say=t=>document.getElementById('msg').textContent=t;
+const el=(tag,props={},...kids)=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e};
+const btn=(t,f)=>el('button',{type:'button',textContent:t,onclick:f});
+const load=k=>{try{return localStorage.getItem(k)||''}catch{return ''}};
+let db, tab='facts', search='', data={};
+const TABLES=['facts','questions','answers','suggestions','tiers'];
+
+const keep=(k,v)=>{try{localStorage.setItem(k,v)}catch{}};
+let recovering=location.hash.includes('type=recovery');
+function connect(url,key){
+  db=supabase.createClient(url,key);
+  db.auth.onAuthStateChange(event=>{if(event==='PASSWORD_RECOVERY'){recovering=true;setTimeout(newPassword)}});
+}
+function login(){
+  const url=el('input',{value:load('url'),placeholder:'https://….supabase.co'}), key=el('input',{value:load('key')});
+  const email=el('input',{type:'email',value:load('email'),autocomplete:'username'}), password=el('input',{type:'password',autocomplete:'current-password'});
+  const setup=el('details',{open:!(load('url')&&load('key'))},el('summary',{textContent:'Connection (first time only)'}),
+    el('label',{},'Project URL',url),el('label',{},'Publishable key (never the secret key)',key));
+  const ready=()=>{
+    if(!url.value.trim()||!key.value.trim()){setup.open=true;say('Fill in the connection details first.');return false}
+    connect(url.value.trim(),key.value.trim());keep('url',url.value.trim());keep('key',key.value.trim());keep('email',email.value.trim());return true;
+  };
+  const link=btn('Forgot password?',async()=>{
+    if(!email.value.trim())return say('Type your email first.');
+    try{if(!ready())return;
+      const {error}=await db.auth.resetPasswordForEmail(email.value.trim(),{redirectTo:location.origin+location.pathname});
+      say(error?error.message:'Check your email for the reset link, and open it in this browser.');
+    }catch(e){say(e.message)}
+  });
+  link.style.cssText='border:0;background:none;text-decoration:underline';
+  const form=el('form',{className:'card',onsubmit:async e=>{
+    e.preventDefault();
+    try{if(!ready())return;say('Signing in…');
+      const {error}=await db.auth.signInWithPassword({email:email.value.trim(),password:password.value});
+      if(error)throw error;
+      await refresh();
+    }catch(err){say(err.message)}
+  }},el('label',{},'Email',email),el('label',{},'Password',password),
+    el('button',{textContent:'Sign in',className:'on',style:'width:100%'}),link,setup);
+  app.replaceChildren(form);
+}
+function newPassword(){
+  const password=el('input',{type:'password',autocomplete:'new-password'});
+  app.replaceChildren(el('div',{className:'card'},el('label',{},'New password (8 characters or more)',password),btn('Save password',async()=>{
+    if(password.value.length<8)return say('Use at least 8 characters.');
+    const {error}=await db.auth.updateUser({password:password.value});
+    if(error)return say(error.message);
+    recovering=false;history.replaceState(null,'',location.pathname);await refresh();say('Password changed.');
+  })));
+}
+async function start(){
+  if(!(load('url')&&load('key')))return login();
+  try{connect(load('url'),load('key'));
+    const {data:{session}}=await db.auth.getSession();
+    if(recovering&&session)return newPassword();
+    if(session)return await refresh();
+  }catch(e){say(e.message)}
+  login();
+}
+async function refresh(){
+  for(const t of TABLES){const {data:rows,error}=await db.from(t).select('*').order('id');if(error)return say(error.message);data[t]=rows}
+  say(data.tiers.length?'':'Signed in, but nothing is visible. Check the admins step in the setup guide.');draw();
+}
+async function run(q){const {error}=await q;if(error){say(error.message);return false}await refresh();return true}
+
+const tierOpts=()=>data.tiers.map(t=>[t.id,`${t.name} (${t.points})`]);
+const FIELDS={
+  facts:[['category','Category'],['fact','Fact','area'],['status','Status',[['','Not marked'],['current','Current'],['historical','Historical'],['outdated','Outdated']]],['context','Context and explanation','area']],
+  questions:[['prompt','Question','area'],['active','Enabled','bool']],
+  answers:[['text','Answer'],['aliases','Also accept (separate with commas)','list'],['tier_id','Rarity and points',tierOpts],['explanation','Explanation','area'],['personal_context','Personal context','area'],['status','Confirmation',[['pending','Pending'],['confirmed','Confirmed'],['rejected','Rejected']]]],
+  tiers:[['name','Name'],['points','Points','num'],['description','Description','area'],['colour','Colour (for example #f7dd72)']]
+};
+function form(table,row,extra={}){
+  const inputs=FIELDS[table].map(([key,label,type])=>{
+    let i, v=row?.[key];
+    if(type==='area') i=el('textarea',{rows:2,value:v??''});
+    else if(type==='bool') i=el('input',{type:'checkbox',checked:!!v,style:'width:auto'});
+    else if(Array.isArray(type)||typeof type==='function'){
+      i=el('select',{},...(typeof type==='function'?type():type).map(([value,textContent])=>el('option',{value,textContent})));
+      if(v!=null)i.value=v;
+    } else i=el('input',{value:type==='list'?(v||[]).join(', '):v??'',type:type==='num'?'number':'text'});
+    return {key,type,i,node:el('label',{},label,i)};
+  });
+  const save=()=>{
+    const out={...extra};
+    for(const {key,type,i} of inputs) out[key]=type==='bool'?i.checked:type==='list'?i.value.split(',').map(s=>s.trim()).filter(Boolean):type==='num'?Number(i.value):(key==='status'&&!i.value)?null:i.value.trim();
+    const main=out.fact??out.prompt??out.text??out.name;
+    if(!main||out.category==='')return say('Fill in the main fields first.');
+    run(row?db.from(table).update(out).eq('id',row.id):db.from(table).insert(out));
+  };
+  const box=el('div',{},...inputs.map(x=>x.node),btn('Save',save));
+  if(row&&table!=='tiers') box.append(' ',btn('Delete',()=>confirm('Delete this for good?')&&run(db.from(table).delete().eq('id',row.id))));
+  return box;
+}
+const fold=(title,...kids)=>el('details',{className:'card'},el('summary',{textContent:title}),...kids);
+
+function list(){
+  const hit=s=>s.toLowerCase().includes(search.toLowerCase());
+  if(tab==='facts') return [fold('Add a fact',form('facts')),...data.facts.filter(f=>hit(f.category+' '+f.fact)).map(f=>
+    fold(`${f.category}: ${f.fact}`,form('facts',f),btn('Start a question from this',async()=>{
+      const prompt='Name '; if(await run(db.from('questions').insert({prompt,fact_ids:[f.id]}))){tab='questions';search='';draw();say('New question added at the bottom. Finish its wording.')}
+    })))];
+  if(tab==='questions') return [fold('Add a question',form('questions')),...data.questions.filter(q=>hit(q.prompt)).map(q=>{
+    const answers=data.answers.filter(a=>a.question_id===q.id);
+    const linked=data.facts.filter(f=>q.fact_ids?.includes(f.id)).map(f=>el('p',{textContent:'From: '+f.fact}));
+    return fold(`${q.active?'On':'Off'} · ${q.prompt} (${answers.length})`,...linked,form('questions',q),
+      ...answers.map(a=>fold(a.text,form('answers',a))),fold('Add an answer',form('answers',null,{question_id:q.id})));
+  })];
+  if(tab==='tiers') return data.tiers.map(t=>fold(`${t.name}: ${t.points}`,form('tiers',t)));
+  const waiting=data.suggestions.filter(s=>s.status==='pending');
+  return waiting.length?waiting.map(s=>{
+    const tier=el('select',{},...tierOpts().map(([value,textContent])=>el('option',{value,textContent})));
+    const mark=status=>run(db.from('suggestions').update({status}).eq('id',s.id));
+    return el('div',{className:'card'},el('p',{textContent:`${data.questions.find(q=>q.id===s.question_id)?.prompt}: “${s.guess}”`}),tier,' ',
+      btn('Approve',async()=>{const {error}=await db.from('answers').insert({question_id:s.question_id,text:s.guess,tier_id:tier.value,status:'confirmed'});error?say(error.message):mark('approved')}),' ',btn('Reject',()=>mark('rejected')));
+  }):[el('p',{textContent:'No answers waiting. Friends’ guesses will appear here once the game is built.'})];
+}
+function exportAll(){
+  const a=el('a',{href:URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'})),download:'annie-archive-backup.json'});a.click();
+}
+function draw(){
+  const results=el('div',{},...list());
+  const box=el('input',{value:search,placeholder:'Search',oninput:e=>{search=e.target.value;results.replaceChildren(...list())}});
+  app.replaceChildren(el('nav',{},...['facts','questions','review','tiers'].map(t=>{const b=btn(t[0].toUpperCase()+t.slice(1),()=>{tab=t;search='';say('');draw()});if(t===tab)b.className='on';return b}),btn('Export backup',exportAll),btn('Sign out',async()=>{await db.auth.signOut();say('');login()})),
+    ...(tab==='facts'||tab==='questions'?[el('label',{},'',box)]:[]),results);
+}
+start();
+</script></body></html>
